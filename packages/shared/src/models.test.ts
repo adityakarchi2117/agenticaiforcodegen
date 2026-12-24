@@ -23,7 +23,9 @@ describe("shared models", () => {
     expect(providers.has("ollama")).toBe(true);
     expect(providers.has("groq")).toBe(true);
     expect(providers.has("google")).toBe(true);
-    expect(findSupportedChatModel("gemini-2.5-flash")).toBeDefined();
-    expect(findSupportedChatModel("llama-3.3-70b-versatile")).toBeDefined();
+    expect(findSupportedChatModel("openai/gpt-oss-120b")).toBeDefined();
+    expect(findSupportedChatModel("qwen/qwen3.8-27b")).toBeDefined();
+    expect(findSupportedChatModel("gemini-3.5-flash-lite")).toBeDefined();
+    expect(findSupportedChatModel("gemini-3.1-flash-lite")).toBeDefined();
   });
 });

@@ -8,8 +8,7 @@ import {
   type UIMessage,
 } from "ai";
 import { type ModeType, type SupportedChatModelId, type ToolContracts } from "@nightcode/shared";
-import { apiClient } from "../lib/api-client";
-import { getAuth } from "../lib/auth";
+import { apiClient, authenticatedFetch } from "../lib/api-client";
 import { executeLocalTool } from "../lib/local-tools";
 import { createEmptyResponseRetryGuard } from "../lib/empty-response";
 import { requiresBuildApproval } from "../lib/workspace-state";
@@ -40,8 +39,10 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   const [pendingApprovals, setPendingApprovals] = useState<QueuedApproval[]>([]);
   const [toolDurations, setToolDurations] = useState<Record<string, number>>({});
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [runningTools, setRunningTools] = useState(0);
 
   const retryGuardRef = useRef(createEmptyResponseRetryGuard());
+  const toolController = useRef(new AbortController());
   const abortedRef = useRef(false);
   const allowedToolsForSessionRef = useRef<Set<string>>(new Set());
   const runStartRef = useRef<number | null>(null);
@@ -55,22 +56,18 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   >(null);
   const addToolOutputRef = useRef<typeof chat.addToolOutput | null>(null);
   const pendingApprovalsRef = useRef<QueuedApproval[]>([]);
-  pendingApprovalsRef.current = pendingApprovals;
 
   const transport = useMemo(() => {
     return new DefaultChatTransport<Message>({
       api: apiClient.chat.$url().toString(),
-      headers() {
-        const auth = getAuth();
-        return auth ? { Authorization: `Bearer ${auth.token}` } : new Headers();
-      },
+      fetch: authenticatedFetch,
       prepareSendMessagesRequest({ messages }) {
         const message = messages[messages.length - 1];
         if (!message) throw new Error("No message to send");
 
-        const metadata = messages.findLast(
-          (m) => m.metadata?.mode && m.metadata?.model,
-        )?.metadata;
+        // Keep follow-ups bound to the local selection, including after a tool call.
+        const config = lastSubmitConfigRef.current;
+        if (!config || abortedRef.current) throw new Error("No active request");
         const previousMessage = messages[messages.length - 2];
         const requestMessages =
           message.role === "assistant" && previousMessage?.role === "user"
@@ -81,8 +78,7 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
           body: {
             id: sessionId,
             messages: requestMessages,
-            mode: message.metadata?.mode ?? metadata?.mode,
-            model: message.metadata?.model ?? metadata?.model,
+            ...config,
           },
         };
       },
@@ -92,8 +88,9 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   const runTool = useCallback(
     (toolCallId: string, toolName: string, input: unknown, mode: ModeType) => {
       const startedAt = Date.now();
+      setRunningTools((count) => count + 1);
 
-      void executeLocalTool(toolName, input, mode)
+      void executeLocalTool(toolName, input, mode, toolController.current.signal, sessionId)
         .then((output) => {
           setToolDurations((prev) => ({ ...prev, [toolCallId]: Date.now() - startedAt }));
           return addToolOutputRef.current?.({
@@ -110,9 +107,10 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
             state: "output-error",
             errorText: error instanceof Error ? error.message : String(error),
           });
-        });
+        })
+        .finally(() => setRunningTools((count) => count - 1));
     },
-    [],
+    [sessionId],
   );
 
   const chat = useAiChat<Message>({
@@ -120,30 +118,29 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
     messages: initialMessages,
     transport,
     onToolCall({ toolCall }) {
-      const mode =
-        chat.messages.at(-1)?.metadata?.mode ??
-        lastSubmitConfigRef.current?.mode ??
-        "BUILD";
+      if (abortedRef.current) return;
+      const mode = lastSubmitConfigRef.current?.mode ?? "PLAN";
 
       if (
         requiresBuildApproval(toolCall.toolName, mode) &&
         !allowedToolsForSessionRef.current.has(toolCall.toolName)
       ) {
-        setPendingApprovals((prev) => [
-          ...prev,
+        pendingApprovalsRef.current = [
+          ...pendingApprovalsRef.current,
           {
             toolCallId: toolCall.toolCallId,
             toolName: toolCall.toolName,
             input: toolCall.input,
             mode,
           },
-        ]);
+        ];
+        setPendingApprovals(pendingApprovalsRef.current);
         return;
       }
 
       runTool(toolCall.toolCallId, toolCall.toolName, toolCall.input, mode);
     },
-    onFinish({ message, messages, isAbort, isDisconnect, isError }) {
+    onFinish({ message, isAbort, isDisconnect, isError }) {
       const decision = retryGuardRef.current.handleFinish({
         message,
         isAbort: isAbort || abortedRef.current,
@@ -152,15 +149,8 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
       });
 
       if (decision.action === "retry") {
-        const fallbackMetadata = messages.findLast(
-          (m) => m.metadata?.mode && m.metadata?.model,
-        )?.metadata;
-        const mode =
-          message.metadata?.mode ?? fallbackMetadata?.mode ?? lastSubmitConfigRef.current?.mode;
-        const model =
-          message.metadata?.model ?? fallbackMetadata?.model ?? lastSubmitConfigRef.current?.model;
-
-        if (!mode || !model) {
+        const config = lastSubmitConfigRef.current;
+        if (!config) {
           setEmptyResponseError(
             new Error("Model returned an empty response and could not determine retry config."),
           );
@@ -168,9 +158,10 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
         }
 
         queueMicrotask(() => {
+          if (abortedRef.current || lastSubmitConfigRef.current !== config) return;
           void sendMessageRef.current?.({
             text: decision.prompt,
-            metadata: { mode, model },
+            metadata: config,
           });
         });
         return;
@@ -180,7 +171,8 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
         setEmptyResponseError(new Error(decision.message));
       }
     },
-    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
+    sendAutomaticallyWhen: (event) =>
+      !abortedRef.current && lastAssistantMessageIsCompleteWithToolCalls(event),
   });
 
   sendMessageRef.current = chat.sendMessage;
@@ -190,6 +182,7 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   const isActive =
     chat.status === "submitted" ||
     chat.status === "streaming" ||
+    runningTools > 0 ||
     pendingApprovals.length > 0;
 
   useEffect(() => {
@@ -218,9 +211,10 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   const resolveCurrentApproval = useCallback(
     (action: "allow_once" | "allow_session" | "reject") => {
       const current = pendingApprovalsRef.current[0];
-      if (!current) return;
-
-      setPendingApprovals((prev) => prev.slice(1));
+      // Only act on the card that is currently displayed, once per render.
+      if (!current || current !== pendingApprovals[0] || abortedRef.current) return;
+      pendingApprovalsRef.current = pendingApprovalsRef.current.slice(1);
+      setPendingApprovals(pendingApprovalsRef.current);
 
       if (action === "reject") {
         void addToolOutputRef.current?.({
@@ -238,7 +232,7 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
 
       runTool(current.toolCallId, current.toolName, current.input, current.mode);
     },
-    [runTool],
+    [runTool, pendingApprovals],
   );
 
   const approveOnce = useCallback(
@@ -256,8 +250,10 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
 
   const stop = useCallback(() => {
     abortedRef.current = true;
+    toolController.current.abort();
     const queued = pendingApprovalsRef.current;
     if (queued.length > 0) {
+      pendingApprovalsRef.current = [];
       setPendingApprovals([]);
       for (const item of queued) {
         void addToolOutputRef.current?.({
@@ -273,6 +269,7 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
 
   const submit = useCallback(
     (params: { userText: string; mode: ModeType; model: SupportedChatModelId }) => {
+      toolController.current = new AbortController();
       abortedRef.current = false;
       retryGuardRef.current.reset();
       lastSubmitConfigRef.current = { mode: params.mode, model: params.model };
@@ -302,6 +299,8 @@ export function useChat(sessionId: string, initialMessages: Message[]) {
   return {
     messages: chat.messages,
     status: chat.status,
+    isBusy: isActive,
+    hasRunningTool: runningTools > 0,
     error: chat.error ?? emptyResponseError,
     elapsedMs,
     toolDurations,

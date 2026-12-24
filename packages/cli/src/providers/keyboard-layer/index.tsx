@@ -36,13 +36,15 @@ export function KeyboardLayerProvider({ children }: { children: React.ReactNode 
         return prev;
       }
 
+      // An approval arriving behind an open dialog must never capture its Enter.
+      if (prev.at(-1) === "dialog") return [...prev.slice(0, -1), id, "dialog"];
       return [...prev, id];
     });
   }, []);
 
   const pop = useCallback((id: string) => {
     responders.current.delete(id);
-    setStack((prev) => prev.filter((layer) => layer !== id));
+    setStack((prev) => prev.includes(id) ? prev.filter((layer) => layer !== id) : prev);
   }, []);
 
   const isTopLayer = useCallback(

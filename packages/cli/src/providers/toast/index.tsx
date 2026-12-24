@@ -4,6 +4,7 @@ import {
   useRef, 
   useState, 
   useCallback,
+  useEffect,
   useMemo
 } from "react";
 import type { ReactNode } from "react";
@@ -42,6 +43,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
       timeoutHandleRef.current = null;
     }
   }, []);
+
+  useEffect(() => clearCurrentTimeout, [clearCurrentTimeout]);
 
   const show = useCallback((options: ToastOptions) => {
     const duration = options.duration ?? DEFAULT_DURATION;

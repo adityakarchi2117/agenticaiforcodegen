@@ -43,11 +43,16 @@ describe("matchesProjectTaskFastPath", () => {
     expect(matchesProjectTaskFastPath("Who won the IPL final?")).toBeNull();
     expect(matchesProjectTaskFastPath("Write a poem about rain")).toBeNull();
     expect(matchesProjectTaskFastPath("java")).toBeNull();
+    expect(matchesProjectTaskFastPath("Node.js vs Deno")).toBeNull();
+    expect(matchesProjectTaskFastPath("Next.js routing")).toBeNull();
+    expect(matchesProjectTaskFastPath("Vue.js interview questions")).toBeNull();
+    expect(matchesProjectTaskFastPath("./node.js")).toBeTruthy();
+    expect(matchesProjectTaskFastPath("Fix src/next.js")).toBeTruthy();
   });
 });
 
 describe("buildClassifierInput", () => {
-  test("includes only the latest user message and at most 3 prior messages", () => {
+  test("includes only the latest user message and at most 2 prior messages", () => {
     const input = buildClassifierInput([
       userMsg("m1"),
       assistantMsg("m2"),
@@ -59,7 +64,6 @@ describe("buildClassifierInput", () => {
 
     expect(input.latestUserMessage).toBe("latest");
     expect(input.recentContext).toEqual([
-      { role: "user", text: "m3" },
       { role: "assistant", text: "m4" },
       { role: "user", text: "m5" },
     ]);
@@ -96,6 +100,36 @@ describe("evaluateScopeGuard", () => {
     });
     expect(javaSort.category).toBe("project_task");
     expect(javaSort.source).toBe("fast_path");
+
+    const cliCmd = await evaluateScopeGuard({
+      messages: [userMsg("bun test packages/server")],
+      modelId: "qwen3.5:9b",
+      classifier,
+    });
+    expect(cliCmd.category).toBe("project_task");
+    expect(cliCmd.source).toBe("fast_path");
+
+    const retryNudge = await evaluateScopeGuard({
+      messages: [
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-readFile",
+              toolCallId: "r1",
+              state: "output-available",
+              input: { path: "src/main.ts" },
+              output: "code",
+            } as never,
+          ],
+        },
+        userMsg("Continue and give the final answer or the next tool call."),
+      ],
+      modelId: "qwen3.5:9b",
+      classifier,
+    });
+    expect(retryNudge.category).toBe("project_task");
+    expect(retryNudge.source).toBe("fast_path");
 
     expect(classifier).not.toHaveBeenCalled();
   });

@@ -1,7 +1,12 @@
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 
 export function getProjectDirName(cwd: string = process.cwd()): string {
   return basename(cwd) || cwd;
+}
+
+export function getWorkspaceId(cwd: string = process.cwd()): string {
+  const full = resolve(cwd);
+  return process.platform === "win32" ? full.toLowerCase() : full;
 }
 
 export async function readGitBranch(cwd: string = process.cwd()): Promise<string | null> {
@@ -11,12 +16,19 @@ export async function readGitBranch(cwd: string = process.cwd()): Promise<string
       stdout: "pipe",
       stderr: "ignore",
     });
-    const stdout = (await new Response(proc.stdout).text()).trim();
-    const exitCode = await proc.exited;
-    if (exitCode !== 0 || stdout.length === 0) {
-      return null;
+    const timer = setTimeout(() => {
+      if (proc.exitCode === null) proc.kill();
+    }, 2000);
+    try {
+      const stdout = (await new Response(proc.stdout).text()).trim();
+      const exitCode = await proc.exited;
+      if (exitCode !== 0 || stdout.length === 0) {
+        return null;
+      }
+      return stdout;
+    } finally {
+      clearTimeout(timer);
     }
-    return stdout;
   } catch {
     return null;
   }

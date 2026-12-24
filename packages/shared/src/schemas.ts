@@ -32,13 +32,13 @@ export const toolInputSchemas = {
   }),
   editFile: z.object({
     path: z.string().describe("Relative path to edit"),
-    oldString: z.string().describe("Exact text to replace; must be unique"),
+    oldString: z.string().min(1).describe("Exact text to replace; must be unique"),
     newString: z.string().describe("Replacement text"),
   }),
   bash: z.object({
     command: z.string().describe("Shell command to run"),
     description: z.string().optional().describe("Short description of the command"),
-    timeout: z.number().optional().describe("Timeout in milliseconds"),
+    timeout: z.number().int().positive().max(2_147_483_647).optional().describe("Timeout in milliseconds"),
   }),
 } as const;
 
@@ -73,7 +73,7 @@ export const buildToolContracts = {
     inputSchema: toolInputSchemas.editFile,
   }),
   bash: tool({
-    description: "Run a shell command in the current project directory.",
+    description: "Run an approved command. By default Docker uses an offline source snapshot without dependencies or Git metadata. Shell edits are discarded.",
     inputSchema: toolInputSchemas.bash,
   }),
 } as const;
@@ -81,7 +81,5 @@ export const buildToolContracts = {
 export type ToolContracts = typeof buildToolContracts;
 
 export function getToolContracts(mode: ModeType) {
-  return mode === Mode.PLAN 
-    ? readOnlyToolContracts 
-    : buildToolContracts;
+  return mode === Mode.BUILD ? buildToolContracts : readOnlyToolContracts;
 };

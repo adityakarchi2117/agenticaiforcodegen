@@ -1,34 +1,27 @@
 import { Hono } from "hono";
 
 const app = new Hono().get("/callback", (c) => {
-  const code = c.req.query("code");
-  const state = c.req.query("state");
-  const error = c.req.query("error");
-
-  const errorDescription = c.req.query("error_description");
-
-  if (error) {
-    return c.text(errorDescription ?? error, 400);
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  const { code, state, error } = c.req.query();
+  if (!state || (!code && !error)) {
+    return c.text("Missing authorization result or state", 400);
   }
-
-  if (!code || !state) {
-    return c.text("Missing authorization code or state", 400);
+  if (state.length > 2048 || (code !== undefined && code.length > 2048)) {
+    return c.text("Invalid authentication state", 400);
   }
 
   try {
-    const [encoded] = state.split(".");
-    if (!encoded) throw new Error("Invalid state");
-
-    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString());
-    const port = payload.port;
-
-    if (!port || typeof port !== "number") {
-      throw new Error("Invalid port in state");
+    const payload = JSON.parse(Buffer.from(state, "base64url").toString());
+    const { port, nonce } = payload;
+    if (!Number.isInteger(port) || port < 1 || port > 65535 ||
+        typeof nonce !== "string" || !nonce.trim() || nonce.length > 256) {
+      return c.text("Invalid authentication state", 400);
     }
-
-    const redirectUrl = `http://localhost:${port}/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
-
-    return c.redirect(redirectUrl);
+    const query = new URLSearchParams({ state });
+    if (error) query.set("error", "access_denied");
+    else query.set("code", code!);
+    return c.redirect(`http://127.0.0.1:${port}/callback?${query}`);
   } catch {
     return c.text("Invalid authentication state", 400);
   }

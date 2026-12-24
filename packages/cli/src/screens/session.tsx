@@ -94,7 +94,11 @@ function SessionChat({
   session: SessionData;
   initialPrompt?: { message: string; mode: ModeType; model: SupportedChatModelId };
 }) {
-  const [initialMessages] = useState(() => session.messages as unknown as Message[]);
+  const [initialMessages] = useState(() =>
+    (session.messages as unknown as Message[]).map((message, index) =>
+      message.id ? message : { ...message, id: `legacy-${index}` },
+    ),
+  );
   const { mode, model } = usePromptConfig();
   const { isTopLayer, push, pop } = useKeyboardLayer();
   const dialog = useDialog();
@@ -104,6 +108,8 @@ function SessionChat({
   const {
     messages,
     status,
+    isBusy,
+    hasRunningTool,
     submit,
     abort,
     interrupt,
@@ -134,8 +140,6 @@ function SessionChat({
   const turnSteps = useMemo(() => deriveTurnActivity(messages), [messages]);
   const contextUsage = useMemo(() => getLastContextUsage(messages), [messages]);
 
-  const hasRunningTool = turnSteps.some((step) => step.status === "active");
-  const isBusy = status === "submitted" || status === "streaming" || pendingApproval != null;
   const statusLabel = pendingApproval
     ? "Awaiting approval"
     : hasRunningTool
@@ -233,7 +237,7 @@ function SessionChat({
     if (
       key.name === "escape" &&
       isTopLayer("base") &&
-      (status === "submitted" || status === "streaming")
+      (hasRunningTool || status === "submitted" || status === "streaming")
     ) {
       key.preventDefault();
       interrupt();
@@ -356,6 +360,7 @@ function SessionChat({
               {pendingApproval ? (
                 <box paddingX={1} width="100%">
                   <ApprovalCard
+                    key={pendingApproval.toolCallId}
                     approval={pendingApproval}
                     onAllowOnce={approveOnce}
                     onAllowSession={approveForSession}
@@ -370,10 +375,11 @@ function SessionChat({
           <box flexShrink={0} width="100%">
             <InputBar
               onSubmit={(text) => submit({ userText: text, mode, model })}
-              disabled={pendingApproval != null}
+              disabled={isBusy}
               loading={isBusy}
               elapsedMs={elapsedMs}
-              interruptible={status === "submitted" || status === "streaming"}
+              interruptible={hasRunningTool || status === "submitted" || status === "streaming"}
+              sessionId={session.id}
             />
           </box>
         </box>
@@ -410,8 +416,8 @@ export function Session() {
 
   const prefetched = useMemo(() => {
     const parsed = sessionLocationSchema.safeParse(location.state);
-    return parsed.success ? parsed.data : null;
-  }, [location.state]);
+    return parsed.success && parsed.data.session.id === id ? parsed.data : null;
+  }, [location.state, id]);
 
   const [session, setSession] = useState<SessionData | null>(prefetched?.session ?? null);
 
@@ -432,7 +438,7 @@ export function Session() {
         if (ignore) return;
         if (!res.ok) throw new Error(await getErrorMessage(res));
         const resolved = await res.json();
-        setSession(resolved);
+        if (!ignore) setSession(resolved);
       } catch (err) {
         if (ignore) return;
         toast.show({
@@ -449,14 +455,15 @@ export function Session() {
     };
   }, [id, prefetched, toast, navigate]);
 
-  if (!session) {
+  const activeSession = prefetched?.session ?? session;
+  if (!activeSession || activeSession.id !== id) {
     return <SessionShell onSubmit={() => {}} inputDisabled loading />;
   }
 
   return (
     <SessionChat
-      key={session.id}
-      session={session}
+      key={activeSession.id}
+      session={activeSession}
       initialPrompt={prefetched?.initialPrompt}
     />
   );

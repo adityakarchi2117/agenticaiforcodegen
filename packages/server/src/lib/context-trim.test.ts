@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelMessage } from "ai";
-import { trimMessagesForContext } from "./context-trim";
+import { estimateTokens, fitModelContext, trimMessagesForContext } from "./context-trim";
 
 function makeToolTurn(id: string, payload: string): ModelMessage[] {
   return [
@@ -30,6 +30,31 @@ function makeToolTurn(id: string, payload: string): ModelMessage[] {
     { role: "assistant", content: `done ${id}` },
   ];
 }
+
+describe("fitModelContext", () => {
+  test("accepts an exact fit and rejects one token over without splitting tool results", () => {
+    const messages = makeToolTurn("last", "payload");
+    const systemPrompt = "system";
+    const reserveTokens = 100;
+    const contextWindow = messages.reduce((sum, m) => sum + estimateTokens(m),
+      estimateTokens(systemPrompt) + reserveTokens);
+    const options = { messages, systemPrompt, reserveTokens, contextWindow };
+    expect(fitModelContext(options)).toBe(messages);
+    expect(fitModelContext({ ...options, contextWindow: contextWindow - 1 })).toBeNull();
+    expect(messages).toHaveLength(4);
+  });
+
+  test("rejects a malformed cross-turn pair that would force retention of oversized history", () => {
+    const [user, call, result] = makeToolTurn("old", "output");
+    const messages: ModelMessage[] = [
+      user!, call!, { role: "assistant", content: "x".repeat(10_000) },
+      { role: "user", content: "latest" }, result!,
+    ];
+    expect(fitModelContext({
+      messages, systemPrompt: "system", contextWindow: 1024, reserveTokens: 100,
+    })).toBeNull();
+  });
+});
 
 describe("trimMessagesForContext", () => {
   test("returns original messages unchanged when within budget", () => {
@@ -101,6 +126,21 @@ describe("trimMessagesForContext", () => {
       systemPrompt: "s".repeat(5000),
       contextWindow: 2000,
       reserveTokens: 500,
+    });
+
+    expect(trimmed).toEqual([{ role: "user", content: "latest" }]);
+  });
+
+  test("does not retain a leading orphan assistant turn after trimming", () => {
+    const messages: ModelMessage[] = [
+      { role: "assistant", content: "orphan" },
+      { role: "user", content: "latest" },
+    ];
+
+    const trimmed = trimMessagesForContext({
+      messages,
+      systemPrompt: "sys",
+      contextWindow: 16384,
     });
 
     expect(trimmed).toEqual([{ role: "user", content: "latest" }]);

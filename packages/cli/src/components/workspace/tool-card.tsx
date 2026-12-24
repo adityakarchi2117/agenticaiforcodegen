@@ -33,7 +33,13 @@ export function ToolCard({
 }: Props) {
   const { colors } = useTheme();
   const isDone = state === "output-available";
-  const isError = state === "output-error";
+  const isDenied = state === "output-denied";
+  const bashFailed =
+    toolName === "bash" &&
+    isDone &&
+    typeof (output as { exitCode?: unknown } | undefined)?.exitCode === "number" &&
+    (output as { exitCode: number }).exitCode !== 0;
+  const isError = state === "output-error" || isDenied || bashFailed;
   const isRunning = !isDone && !isError;
   const target = formatToolTarget(toolName, input);
 
@@ -79,9 +85,9 @@ export function ToolCard({
         </box>
       </box>
 
-      {isError && errorText ? (
+      {isError && (errorText || isDenied) ? (
         <box paddingLeft={2} paddingTop={0}>
-          <text fg={colors.error}>{errorText}</text>
+          <text fg={colors.error}>{errorText ?? "Action denied"}</text>
         </box>
       ) : null}
 

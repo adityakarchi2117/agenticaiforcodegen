@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { TextAttributes } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import type { InferResponseType } from "hono/client";
@@ -13,6 +13,7 @@ import { useKeyboardLayer } from "../providers/keyboard-layer";
 import { usePromptConfig } from "../providers/prompt-config";
 import { useTheme } from "../providers/theme";
 import { apiClient } from "../lib/api-client";
+import { getWorkspaceId } from "../lib/workspace-env";
 
 type SessionSummary = InferResponseType<(typeof apiClient.sessions)["$get"], 200>[number];
 
@@ -24,6 +25,7 @@ const EXAMPLE_PROMPTS = [
 
 export function Home() {
   const navigate = useNavigate();
+  const location = useLocation();
   const dialog = useDialog();
   const { isTopLayer } = useKeyboardLayer();
   const { mode, model, setMode, setModel } = usePromptConfig();
@@ -31,13 +33,16 @@ export function Home() {
   const [recentSessions, setRecentSessions] = useState<SessionSummary[]>([]);
 
   useEffect(() => {
+    setRecentSessions([]);
     let ignore = false;
     const load = async () => {
       try {
-        const res = await apiClient.sessions.$get();
+        const res = await apiClient.sessions.$get({
+          query: { limit: "5", workspace: getWorkspaceId() },
+        });
         if (!res.ok) return;
         const data = await res.json();
-        if (!ignore) setRecentSessions(data.slice(0, 5));
+        if (!ignore) setRecentSessions(data);
       } catch {
         // Leave recent sessions empty if offline or unauthenticated.
       }
@@ -46,7 +51,7 @@ export function Home() {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [location.key]);
 
   const handleSubmit = useCallback(
     (text: string) => {

@@ -64,7 +64,9 @@ export function deriveChangedFiles(
 
     for (const rawPart of message.parts) {
       const part = rawPart as ToolPartLike;
-      if (part.state === "output-error") continue;
+      if (part.state !== "output-available") continue;
+      const result = part.output as { success?: boolean; created?: boolean; path?: string } | undefined;
+      if (result?.success === false) continue;
       const toolName = getToolName(part);
       if (toolName !== "writeFile" && toolName !== "editFile") continue;
 
@@ -78,21 +80,22 @@ export function deriveChangedFiles(
         continue;
       }
 
-      const existing = byPath.get(input.path);
+      const path = typeof result?.path === "string" ? result.path : input.path;
+      const existing = byPath.get(path);
       if (toolName === "writeFile") {
         const added = typeof input.content === "string" ? countLines(input.content) : 0;
-        byPath.set(input.path, {
-          path: input.path,
-          status: existing ? "M" : "A",
+        byPath.set(path, {
+          path,
+          status: existing?.status ?? (result?.created === false ? "M" : "A"),
           added: (existing?.added ?? 0) + added,
           removed: existing?.removed ?? 0,
         });
       } else {
         const added = typeof input.newString === "string" ? countLines(input.newString) : 0;
         const removed = typeof input.oldString === "string" ? countLines(input.oldString) : 0;
-        byPath.set(input.path, {
-          path: input.path,
-          status: "M",
+        byPath.set(path, {
+          path,
+          status: existing?.status ?? "M",
           added: (existing?.added ?? 0) + added,
           removed: (existing?.removed ?? 0) + removed,
         });
@@ -130,8 +133,8 @@ export function formatToolTarget(toolName: string, input: unknown): string {
 export function deriveTurnActivity(
   messages: Pick<Message, "role" | "parts">[],
 ): ActivityStep[] {
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
-  if (!lastAssistant) return [];
+  const lastAssistant = messages.at(-1);
+  if (lastAssistant?.role !== "assistant") return [];
 
   const steps: ActivityStep[] = [];
   for (const rawPart of lastAssistant.parts) {
@@ -140,7 +143,8 @@ export function deriveTurnActivity(
     if (!toolName) continue;
 
     const status: ActivityStep["status"] =
-      part.state === "output-error"
+      part.state === "output-error" || part.state === "output-denied" ||
+      (toolName === "bash" && !!(part.output as { exitCode?: number })?.exitCode)
         ? "error"
         : part.state === "output-available"
           ? "done"
@@ -266,8 +270,10 @@ export function formatToolOutputPreview(
       all = [`Updated ${path}`];
     } else if (toolName === "readFile" && typeof record.content === "string") {
       all = record.content.split(/\r?\n/);
-      if (record.truncated && typeof record.totalLength === "number") {
-        all.push(`(truncated at ${record.totalLength} chars)`);
+      if (record.truncated) {
+        const size = typeof record.totalLength === "number"
+          ? `${record.totalLength} chars` : `${record.totalBytes} bytes`;
+        all.push(`(truncated, ${size} total)`);
       }
     } else if (toolName === "listDirectory" && Array.isArray(record.entries)) {
       all = record.entries.map((entry) => {

@@ -8,28 +8,44 @@
 
 ## Features
 
-- **Local Ollama Default** — Runs `qwen3.5:9b` locally via `ai-sdk-ollama` (`think: false`, `num_ctx: 16384`, `temperature: 0.1`), with optional Groq and Google Gemini fallback models.
-- **PLAN & BUILD Modes** — `PLAN` mode enforces read-only tools; `BUILD` mode adds `writeFile`, `editFile`, and `bash` with inline approval cards and compact diff previews (`Enter`/`Y` allow once, `A` allow for session, `N`/`Esc` reject).
-- **Server-Side Scope Guard** — Two-layer classifier (`project_task` fast path + local structured Ollama classifier) keeps responses focused on tech/IT and project tasks, blocks tool access for general tech questions, and refuses out-of-scope requests without creating files.
-- **Empty-Response & Context Safety** — Logs `finishReason`/usage on finish, retries empty assistant responses once before showing a clear error, surfaces actionable Ollama errors, and safely trims oldest complete turns to fit the 16K context window.
-- **3-Panel Responsive Terminal UI** — Sessions & changed files sidebar (`Ctrl+B`), collapsible tool cards (`Ctrl+O`), live agent activity panel (`Ctrl+R`), `@file` mentions, `/commands` palette, real git branch & Ollama status dot, bordered code blocks, and 32 themes.
-- **Cross-Platform Local Tools** — Pure Bun/JS `grep` (no external binary required on Windows) and Git Bash resolution for `bash` on Windows, sandboxed to the current working directory.
+- **Local Ollama Default + Verified Cloud Fallbacks** — Runs `qwen3.5:9b` locally via `ai-sdk-ollama` (`think: false`, `keep_alive: "30m"`, `num_batch: 512`, configurable `OLLAMA_NUM_CTX`), alongside live-verified Groq and Google Gemini fallback models.
+- **PLAN & BUILD Modes** — `PLAN` mode enforces read-only tools; `BUILD` mode adds `writeFile`, `editFile`, and `bash` with inline approval cards and compact diff previews (`Enter`/`Y` allow once, `A` allow for session, `N`/`Esc` reject, `V` view full action).
+- **Real `/undo` Checkpointing** — Snapshots files before approved `writeFile`/`editFile` mutations (LIFO, max 25 per session, symlink/private-file guarded) so `/undo` restores edited bytes or deletes newly created files.
+- **Per-Repo Sessions, Rename & Delete** — Sessions are scoped by normalized working directory (`workspace`), with cursor pagination, search, `/rename`, `F4` rename, and `Ctrl+D` delete inside `/sessions`.
+- **Server-Side Scope Guard** — Two-layer classifier (`project_task` fast path + local structured Ollama classifier) keeps responses focused on tech/IT and project tasks, blocks tools for general tech questions, skips bare framework names (`node.js`, `next.js`, etc.), handles client aborts cleanly (`499`), and refuses out-of-scope requests without creating files.
+- **Security & Reliability Hardening** — Docker-isolated offline `bash` by default (`--trust-local-bash` opt-in for local dev only), worker-isolated regex `grep`, symlink/hard-link/private-`.env` file guards, optimistic concurrency session writes, per-user rate limits, bounded OAuth callback inputs, `/health` and `/ready` endpoints, and graceful shutdown.
+- **3-Panel Responsive Terminal UI** — Sessions & changed files sidebar (`Ctrl+B`), collapsible tool cards (`Ctrl+O`), live agent activity panel (`Ctrl+R`), `@file` mentions, `/commands` palette, real git branch (2s timeout) & Ollama status dot, bordered code blocks, and 32 themes.
+
+## Supported Models
+
+| Provider | Model ID | Notes |
+|----------|----------|-------|
+| **Ollama** | `qwen3.5:9b` | **Default (local)** — `think: false`, `num_ctx: 16384` (override via `OLLAMA_NUM_CTX`), `keep_alive: "30m"` |
+| **Groq** | `openai/gpt-oss-120b` | Fast cloud fallback (`292ms` smoke test) |
+| **Groq** | `qwen/qwen3.8-27b` | Cloud fallback (`450ms` smoke test) |
+| **Groq** | `openai/gpt-oss-20b` | Cloud fallback (`817ms` smoke test at 128 max tokens) |
+| **Google** | `gemini-3.1-flash-lite` | Cloud fallback (`1407ms` smoke test) |
+| **Google** | `gemini-3.5-flash-lite` | Cloud fallback (`1657ms` smoke test) |
+| **Google** | `gemini-3-flash-preview` | Cloud fallback (`1890ms` smoke test) |
+
+*(Measured on local RTX 2050 4 GB VRAM with Ollama `vulkan` and `OLLAMA_NUM_CTX=8192`: `qwen3.5:9b` warm response `2.39s` / `7.28 tok/s`, cold load `38.19s`.)*
 
 ## Getting Started
 
 ### Prerequisites
 
-- [Bun](https://bun.sh)
+- [Bun](https://bun.sh) `1.4.0+`
 - [Ollama](https://ollama.com) running locally
 - PostgreSQL database (for persisted sessions)
 - Clerk OAuth credentials (for `/login`)
+- Optional: Docker with preloaded `ubuntu:24.04` image (`docker pull ubuntu:24.04`) for sandboxed `bash`
 
 ### 1. Clone and install
 
 ```bash
 git clone https://github.com/adityakarchi2117/agenticaiforcodegen.git
 cd agenticaiforcodegen
-bun install
+bun install --frozen-lockfile
 ```
 
 ### 2. Pull the local model
@@ -38,7 +54,7 @@ bun install
 ollama pull qwen3.5:9b
 ```
 
-> **Windows NVIDIA note**: If Ollama crashes with a CUDA PDL error (`cuda_v13`/`cuda_v12`), set `OLLAMA_LLM_LIBRARY=vulkan` (or `OLLAMA_NUM_GPU=0` for CPU-only) before starting Ollama.
+> **Windows NVIDIA note**: Ollama `0.40.25` CUDA backends (`cuda_v13` / intermittently `cuda_v12`) crash with a PDL error on driver `592.00`. Set `OLLAMA_LLM_LIBRARY=vulkan` and `OLLAMA_KEEP_ALIVE=30m` (or `OLLAMA_NUM_GPU=0` for CPU-only) before starting Ollama.
 
 ### 3. Configure environment
 
@@ -49,35 +65,49 @@ cp .env.example .env
 Key environment variables:
 
 ```env
+# CLI
 API_URL=http://localhost:3000
-DATABASE_URL=
+CLERK_FRONTEND_API=
+CLERK_OAUTH_CLIENT_ID=
 
+# Server
+NIGHTCODE_HOST=127.0.0.1
+PORT=3000
+DATABASE_URL=
+CLERK_PUBLISHABLE_KEY=
+CLERK_SECRET_KEY=
+
+# Local Ollama & latency tuning
 OLLAMA_BASE_URL=http://localhost:11434
+# OLLAMA_NUM_CTX=8192
+# OLLAMA_KEEP_ALIVE=30m
+# OLLAMA_NUM_GPU=0
 
 # Optional fallback cloud providers
 GROQ_API_KEY=
 GEMINI_API_KEY=
-
-# Auth (Clerk OAuth + JWT)
-CLERK_FRONTEND_API=
-CLERK_OAUTH_CLIENT_SECRET=
-CLERK_OAUTH_CLIENT_ID=
-CLERK_PUBLISHABLE_KEY=
-CLERK_SECRET_KEY=
-JWT_SECRET=
 ```
 
-### 4. Generate Prisma client
+### 4. Generate Prisma client and deploy migrations
 
 ```bash
 bun run --cwd packages/database db:generate
+bun run db:deploy
 ```
 
-Apply your Prisma schema to your Postgres database using your preferred Prisma workflow.
+> If your database was previously created with `db push` (Prisma `P3005`), baseline the existing initial migration once before deploying:
+> ```bash
+> cd packages/database
+> bun x --no-install prisma migrate resolve --applied 202612240001_initial
+> # If Session_userId_createdAt_id_idx already exists:
+> bun x --no-install prisma migrate resolve --applied 202612240002_session_order
+> cd ../..
+> bun run db:deploy
+> ```
 
 ### 5. Run server and CLI
 
-Start the Hono API server (`http://localhost:3000`):
+Start the Hono API server (`http://127.0.0.1:3000`):
 
 ```bash
 bun run dev:server
@@ -103,8 +133,10 @@ nightcode
 |---------|-------------|
 | `/new` | Start a new conversation |
 | `/agents` | Switch between `PLAN` and `BUILD` mode |
-| `/models` | Select AI model (`qwen3.5:9b` default + fallbacks) |
-| `/sessions` | Browse past sessions |
+| `/models` | Select AI model (`qwen3.5:9b` default + live-verified fallbacks) |
+| `/sessions` | Browse, search, rename (`F4`), or delete (`Ctrl+D`) workspace sessions |
+| `/rename` | Rename the current session |
+| `/undo` | Undo the last `writeFile` or `editFile` change in the current session |
 | `/theme` | Switch between 32 terminal color themes |
 | `/login` | Sign in via browser |
 | `/logout` | Sign out |
@@ -121,17 +153,20 @@ nightcode
 | `Ctrl+R` | Toggle Agent Activity panel |
 | `Ctrl+O` | Expand / collapse tool outputs |
 | `Ctrl+/` or `F1` | Open shortcuts overlay |
-| `Y`/`Enter`, `A`, `N`/`Esc` | Allow once, allow for session, or reject (approval card) |
+| `F2` / `F3` | Newer / Older page in `/sessions` |
+| `F4` / `Ctrl+D` | Rename / Delete session in `/sessions` |
+| `Y`/`Enter`, `A`, `N`/`Esc`, `V` | Allow once, allow for session, reject, or expand preview (approval card) |
 | `@` / `/` | Mention a project file / open command palette |
 
 ## Project Structure
 
 ```text
 packages/
-├── cli/         # OpenTUI + React terminal workspace and local tools
-├── server/      # Hono API, AI SDK streaming, scope guard, context trimmer
+├── cli/         # OpenTUI + React terminal workspace, local tools, undo stack
+├── server/      # Hono API, AI SDK streaming, scope guard, context trimmer, rate limit
 ├── shared/      # Model registry, PLAN/BUILD modes, Zod tool contracts
-└── database/    # Prisma schema and generated client
+└── database/    # Prisma schema, migrations, and generated client
+docs/            # Architecture, setup, security, testing, deployment, and audit reports
 ```
 
 ## Scripts & Tests
@@ -139,7 +174,13 @@ packages/
 | Command | Description |
 |---------|-------------|
 | `bun run dev:server` | Start the Hono server with hot reload |
+| `bun run start:server` | Run the built server bundle (`packages/server/dist/start.js`) |
 | `bun run dev:cli` | Start the CLI in watch mode |
+| `bun run build:server` | Build the server bundle |
 | `bun run build:cli` | Build the CLI bundle |
 | `bun run link:cli` | Build and link the global `nightcode` executable |
-| `bun test` | Run unit tests across shared, server, and CLI packages |
+| `bun run typecheck` | Typecheck all 4 workspace packages |
+| `bun run db:deploy` | Apply Prisma migrations |
+| `bun test` | Run unit, route, and OpenTUI component tests |
+| `bun run test:e2e` | End-to-end test against isolated `*_test` Postgres DB |
+| `bun run test:rehearsal` | Concurrency and backup/restore rehearsal on isolated Postgres DBs |

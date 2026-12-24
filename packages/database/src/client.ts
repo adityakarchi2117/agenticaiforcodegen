@@ -4,6 +4,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client.ts";
 
 dotenv.config({
+  quiet: true,
   path: path.resolve(import.meta.dirname, "../../../.env"),
 });
 
@@ -13,6 +14,14 @@ if (!databaseUrl) {
   throw new Error("DATABASE_URL is not set");
 }
 
-const adapter = new PrismaPg({ connectionString: databaseUrl });
+export function createDatabase(connectionString: string) {
+  const adapter = new PrismaPg({
+    connectionString,
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 15_000,
+    max: 10,
+  });
+  return new PrismaClient({ adapter });
+}
 
-export const db = new PrismaClient({ adapter });
+export const db = createDatabase(databaseUrl);

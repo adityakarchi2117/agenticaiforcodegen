@@ -18,14 +18,14 @@ export const DEFAULT_CLARIFICATION_MESSAGE =
   "Could you clarify what you'd like me to do? For example, are you asking a general tech question or requesting a change to this project?";
 
 export const CLASSIFIER_TIMEOUT_MS = 15_000;
-export const CLASSIFIER_MAX_OUTPUT_TOKENS = 96;
-const MAX_CONTEXT_MESSAGES = 3;
-const MAX_CONTEXT_CHARS = 400;
+export const CLASSIFIER_MAX_OUTPUT_TOKENS = 64;
+const MAX_CONTEXT_MESSAGES = 2;
+const MAX_CONTEXT_CHARS = 200;
 
 export const scopeClassificationSchema = z.object({
   category: z.enum(SCOPE_CATEGORIES),
-  reason: z.string().max(60),
-  clarification: z.string().max(180).optional(),
+  reason: z.string().max(40),
+  clarification: z.string().max(160).optional(),
 });
 
 export type ScopeClassification = z.infer<typeof scopeClassificationSchema>;
@@ -49,6 +49,22 @@ const CODE_FENCE_PATTERN = /```[\s\S]*?```|```/;
 const FILE_PATH_PATTERN =
   /(?:^|[\s"'`(])(?:\.?\.?\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|java|kt|go|rs|c|cpp|cc|h|hpp|cs|rb|php|swift|scala|sh|bash|zsh|bat|ps1|sql|html|css|scss|json|yaml|yml|toml|xml|md|prisma|env|txt|csv)\b|\b(?:Dockerfile|Makefile|CMakeLists\.txt|package\.json|tsconfig\.json)\b/i;
 
+// Bare runtime/framework names like "Node.js" or "Next.js" without a path prefix
+// are common in general tech questions and should go to the classifier.
+const FRAMEWORK_NAME_PATTERN =
+  /^(?:node|next|nuxt|vue|react|express|nest|svelte|three|d3|chart|p5|bun|deno|angular|ember|backbone|alpine|solid|astro)\.js$/i;
+
+function hasProjectFilePath(text: string): boolean {
+  const globalPattern = new RegExp(FILE_PATH_PATTERN.source, "gi");
+  for (const match of text.matchAll(globalPattern)) {
+    const token = match[0].trim().replace(/^["'`(]+/, "");
+    if (!FRAMEWORK_NAME_PATTERN.test(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Matches common stack traces / compiler / runtime error signatures.
 const ERROR_SIGNAL_PATTERN =
   /\b(?:TypeError|SyntaxError|ReferenceError|RangeError|ValueError|KeyError|AttributeError|ImportError|ModuleNotFoundError|IndentationError|NullPointerException|Segfault|Traceback \(most recent call last\)|ERR_[A-Z_]+|ENOENT|EACCES|EADDRINUSE|ECONNREFUSED|exit (?:code|status)\s+\d+)\b/;
@@ -67,9 +83,15 @@ const CODE_ARTIFACT_PATTERN =
 const PROGRAM_REQUEST_PATTERN =
   /(?:\b(?:python|javascript|typescript|java|rust|golang|ruby|php|sql|html|css|bash|shell)\b|c\+\+|c#)\s+(?:file|script|program|code|function|class|app|api|server|cli|bot)\b/i;
 
+const RETRY_NUDGE_PATTERN =
+  /^continue and give the final answer or the next tool call\.?$/i;
+
+const CLI_PROJECT_COMMAND_PATTERN =
+  /^(?:git|bun|npm|pnpm|yarn|pytest|python3?|node|tsc|eslint|docker)\s+\S+/i;
+
 export function matchesProjectTaskFastPath(text: string): string | null {
   const trimmed = text.trim();
-  if (!trimmed) return null;
+  if (!trimmed || QUESTION_PREFIX_PATTERN.test(trimmed)) return null;
 
   if (CODE_FENCE_PATTERN.test(trimmed)) {
     return "contains code block";
@@ -79,12 +101,12 @@ export function matchesProjectTaskFastPath(text: string): string | null {
     return "contains error or stack trace";
   }
 
-  if (FILE_PATH_PATTERN.test(trimmed)) {
+  if (hasProjectFilePath(trimmed)) {
     return "references project file path";
   }
 
-  if (QUESTION_PREFIX_PATTERN.test(trimmed)) {
-    return null;
+  if (CLI_PROJECT_COMMAND_PATTERN.test(trimmed)) {
+    return "explicit CLI command request";
   }
 
   if (PROGRAM_REQUEST_PATTERN.test(trimmed)) {
@@ -174,6 +196,7 @@ function formatClassifierPrompt(
 }
 
 export type ClassifierFn = (params: {
+  signal?: AbortSignal;
   latestUserMessage: string;
   recentContext: ScopeContextMessage[];
   modelId: string;
@@ -181,6 +204,7 @@ export type ClassifierFn = (params: {
 }) => Promise<ScopeClassification>;
 
 export async function classifyWithOllama({
+  signal,
   latestUserMessage,
   recentContext,
   modelId,
@@ -192,6 +216,7 @@ export async function classifyWithOllama({
   modelId: string;
   timeoutMs: number;
   modelOverride?: LanguageModel;
+  signal?: AbortSignal;
 }): Promise<ScopeClassification> {
   const model = modelOverride ?? resolveOllamaClassifierModel(modelId);
 
@@ -202,7 +227,10 @@ export async function classifyWithOllama({
     output: Output.object({ schema: scopeClassificationSchema }),
     temperature: 0,
     maxOutputTokens: CLASSIFIER_MAX_OUTPUT_TOKENS,
-    abortSignal: AbortSignal.timeout(timeoutMs),
+    maxRetries: 0,
+    abortSignal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs),
   });
 
   return result.output;
@@ -247,6 +275,7 @@ export function classificationToDecision(
 }
 
 export async function evaluateScopeGuard({
+  signal,
   messages,
   modelId,
   classifier = classifyWithOllama,
@@ -256,6 +285,7 @@ export async function evaluateScopeGuard({
   modelId: string;
   classifier?: ClassifierFn;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<ScopeDecision> {
   const { latestUserMessage, recentContext } = buildClassifierInput(messages);
 
@@ -277,8 +307,22 @@ export async function evaluateScopeGuard({
     };
   }
 
+  // Empty-response retry nudges inherit the preceding tool/project context
+  // instead of paying a redundant classifier call.
+  if (
+    RETRY_NUDGE_PATTERN.test(latestUserMessage.trim()) &&
+    recentContext.some((msg) => msg.text.includes("[used tool:"))
+  ) {
+    return {
+      category: "project_task",
+      reason: "continuation after tool turn",
+      source: "fast_path",
+    };
+  }
+
   try {
     const classification = await classifier({
+      signal,
       latestUserMessage,
       recentContext,
       modelId,
@@ -291,10 +335,10 @@ export async function evaluateScopeGuard({
     }
 
     return classificationToDecision(parsed.data, "classifier");
-  } catch (error) {
+  } catch {
+    signal?.throwIfAborted();
     console.warn("Scope guard classification failed; falling back to clarification", {
       modelId,
-      error: error instanceof Error ? error.message : String(error),
     });
 
     return {

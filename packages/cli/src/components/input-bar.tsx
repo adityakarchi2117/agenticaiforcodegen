@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { readdir, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 
 import { useRef, useState, useCallback, useEffect, type RefObject } from "react";
@@ -25,7 +25,7 @@ const MAX_VISIBLE_MENTIONS = 8;
 const CURRENT_DIRECTORY = process.cwd();
 const MAX_FALLBACK_MENTION_CANDIDATES = 32;
 const MENTION_QUERY_CHARACTER = /[A-Za-z0-9._/-]/;
-const RECURSIVE_MENTION_IGNORED_DIRECTORIES = new Set(["node_modules"]);
+const RECURSIVE_MENTION_IGNORED_DIRECTORIES = new Set(["node_modules", ".git"]);
 
 type MentionMatch = {
   start: number;
@@ -91,7 +91,7 @@ function findActiveMention(text: string, cursorOffset: number): MentionMatch | n
   };
 }
 
-async function getMentionCandidates(query: string): Promise<MentionCandidate[]> {
+async function getMentionCandidates(query: string, signal: AbortSignal): Promise<MentionCandidate[]> {
   const normalizedQuery = query.startsWith("./") ? query.slice(2) : query;
   if (normalizedQuery.startsWith("/")) {
     return [];
@@ -120,11 +120,13 @@ async function getMentionCandidates(query: string): Promise<MentionCandidate[]> 
   }
 
   try {
+    if (!isWithinCurrentDirectory(await realpath(absoluteDirectory)) || signal.aborted) return [];
     const entries = await readdir(absoluteDirectory, { withFileTypes: true });
     const lowercasePrefix = namePrefix.toLowerCase();
     const showHiddenEntries = namePrefix.startsWith(".");
 
     const directMatches = entries
+      .filter((entry) => entry.isDirectory() || entry.isFile())
       .filter((entry) => showHiddenEntries || !entry.name.startsWith("."))
       .filter((entry) => {
         return lowercasePrefix === "" || entry.name.toLowerCase().startsWith(lowercasePrefix);
@@ -153,9 +155,12 @@ async function getMentionCandidates(query: string): Promise<MentionCandidate[]> 
       absoluteDirectory: string, 
       directoryPart: string
     ): Promise<void> => {
-      const entries = await readdir(absoluteDirectory, { withFileTypes: true });
+      if (signal.aborted) return;
+      const entries = await readdir(absoluteDirectory, { withFileTypes: true }).catch(() => []);
 
       for (const entry of entries) {
+        if (signal.aborted) return;
+        if (!entry.isDirectory() && !entry.isFile()) continue;
         if (!showHiddenEntries && entry.name.startsWith(".")) {
           continue;
         }
@@ -263,6 +268,7 @@ type Props = {
   loading?: boolean;
   elapsedMs?: number;
   interruptible?: boolean;
+  sessionId?: string;
 };
 
 export const TEXTAREA_KEY_BINDINGS: KeyBinding[] = [
@@ -278,6 +284,7 @@ export function InputBar({
   loading = false,
   elapsedMs = 0,
   interruptible = false,
+  sessionId,
 }: Props) {
   const { mode, toggleMode, setMode, setModel } = usePromptConfig();
   const textareaRef = useRef<TextareaRenderable>(null);
@@ -308,6 +315,11 @@ export function InputBar({
 
   const showMentionMenu = activeMention !== null;
 
+  useEffect(() => () => {
+    pop("mention");
+    pop("command");
+  }, [pop]);
+
   const closeMentionMenu = useCallback(() => {
     activeMentionRef.current = null;
     setActiveMention(null);
@@ -330,6 +342,8 @@ export function InputBar({
       return;
     }
 
+    if (!mentionChanged) return;
+    setMentionCandidates([]);
     activeMentionRef.current = nextMention;
     setActiveMention(nextMention);
     push("mention", () => {
@@ -337,10 +351,8 @@ export function InputBar({
       return true;
     });
 
-    if (mentionChanged) {
-      setMentionSelectedIndex(0);
-      mentionScrollRef.current?.scrollTo(0);
-    }
+    setMentionSelectedIndex(0);
+    mentionScrollRef.current?.scrollTo(0);
   }, [closeMentionMenu, push]);
 
   const handleTextareaContentChange = useCallback(() => {
@@ -408,11 +420,12 @@ export function InputBar({
         mode,
         setMode,
         setModel,
+        sessionId,
       });
     } else {
       textarea.insertText(command.value + " ");
     }
-  }, [renderer, toast, dialog, navigate, mode, setMode, setModel]);
+  }, [renderer, toast, dialog, navigate, mode, setMode, setModel, sessionId]);
 
   const handleCommandExecute = useCallback(
     (index: number) => {
@@ -429,10 +442,10 @@ export function InputBar({
       return;
     }
 
-    let ignore = false;
+    const controller = new AbortController();
     const loadCandidates = async () => {
-      const nextCandidates = await getMentionCandidates(activeMention.query);
-      if (ignore) return;
+      const nextCandidates = await getMentionCandidates(activeMention.query, controller.signal);
+      if (controller.signal.aborted) return;
 
       setMentionCandidates(nextCandidates);
       setMentionSelectedIndex((currentIndex) => {
@@ -446,7 +459,7 @@ export function InputBar({
     void loadCandidates();
 
     return () => {
-      ignore = true;
+      controller.abort();
     };
   }, [activeMention]);
 
@@ -610,6 +623,7 @@ export function InputBar({
             }
             keyBindings={TEXTAREA_KEY_BINDINGS}
             onContentChange={handleTextareaContentChange}
+            onCursorChange={handleTextareaCursorChange}
             placeholder="Ask anything… @ to mention a file, / for commands"
           />
           <StatusBar

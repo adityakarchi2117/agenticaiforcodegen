@@ -33,6 +33,17 @@ describe("getLayoutMode", () => {
 });
 
 describe("deriveChangedFiles", () => {
+  test("counts only completed writes and distinguishes overwrites", () => {
+    const input = { path: "example.txt", content: "hello" };
+    const part = { type: "tool-writeFile", input };
+    const files = deriveChangedFiles([{ role: "assistant", parts: [
+      { ...part, state: "input-available" } as never,
+      { ...part, state: "output-denied" } as never,
+      { ...part, state: "output-available", output: { created: false } } as never,
+    ] }]);
+    expect(files).toEqual([{ path: "example.txt", added: 1, removed: 0, status: "M" }]);
+  });
+
   test("derives A/M status and line counts from real writeFile/editFile parts", () => {
     const files = deriveChangedFiles([
       {

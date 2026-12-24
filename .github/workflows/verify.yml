@@ -1,0 +1,50 @@
+name: Verify NightCode
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  release-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: release_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d release_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:integration@127.0.0.1:5432/release_test
+      NIGHTCODE_TEST_DATABASE_URL: postgresql://postgres:integration@127.0.0.1:5432/release_test
+      NIGHTCODE_RESTORE_DATABASE_URL: postgresql://postgres:integration@127.0.0.1:5432/restore_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/database db:generate
+      - run: bun run db:deploy
+      - name: Verify migrations and provision restore database
+        run: |
+          (cd packages/database && bun x --no-install prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code)
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE restore_test'
+          DATABASE_URL="$NIGHTCODE_RESTORE_DATABASE_URL" bun run db:deploy
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run test:e2e
+      - run: bun run test:rehearsal
+      - run: bun run build:server && bun run build:cli
+      - name: Verify isolated shell
+        run: |
+          docker pull ubuntu:24.04
+          NODE_ENV=production bun run packages/cli/src/sandbox-smoke.ts

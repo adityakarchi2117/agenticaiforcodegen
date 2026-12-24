@@ -7,6 +7,7 @@ import { UserMessage } from "../components/messages";
 import { useToast } from "../providers/toast";
 import { apiClient } from "../lib/api-client";
 import { getErrorMessage } from "../lib/http-errors";
+import { getWorkspaceId } from "../lib/workspace-env";
 
 const newSessionStateSchema = z.object({
   message: z.string(),
@@ -44,6 +45,7 @@ export function NewSession() {
         const res = await apiClient.sessions.$post({
           json: {
             title: state.message.slice(0, 100),
+            workspace: getWorkspaceId(),
           },
         });
 
@@ -52,6 +54,7 @@ export function NewSession() {
           throw new Error(await getErrorMessage(res));
         }
         const session = await res.json();
+        if (ignore) return;
         navigate(
           `/sessions/${session.id}`,
           { replace: true, state: { session, initialPrompt: state } }

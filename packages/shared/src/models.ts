@@ -12,7 +12,7 @@ type SupportedChatModelDefinition = {
 };
 
 export const SUPPORTED_CHAT_MODELS = [
-  // Local Ollama models
+  // Local Ollama model (default)
   {
     id: "qwen3.5:9b",
     provider: "ollama",
@@ -21,70 +21,54 @@ export const SUPPORTED_CHAT_MODELS = [
       outputUsdPerMillionTokens: 0,
     },
   },
-  // Groq models
+  // Groq models (live-verified 2026-12-24)
   {
-    id: "moonshotai/kimi-k2-instruct",
+    id: "openai/gpt-oss-120b",
     provider: "groq",
     pricing: {
-      inputUsdPerMillionTokens: 1,
-      outputUsdPerMillionTokens: 3,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
   {
-    id: "llama-3.3-70b-versatile",
+    id: "qwen/qwen3.8-27b",
     provider: "groq",
     pricing: {
-      inputUsdPerMillionTokens: 0.59,
-      outputUsdPerMillionTokens: 0.79,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
   {
-    id: "llama-3.1-8b-instant",
+    id: "openai/gpt-oss-20b",
     provider: "groq",
     pricing: {
-      inputUsdPerMillionTokens: 0.05,
-      outputUsdPerMillionTokens: 0.08,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
+  // Google Gemini models (live-verified 2026-12-24)
   {
-    id: "gemma2-9b-it",
-    provider: "groq",
-    pricing: {
-      inputUsdPerMillionTokens: 0.2,
-      outputUsdPerMillionTokens: 0.2,
-    },
-  },
-  // Google Gemini models
-  {
-    id: "gemini-2.5-pro",
+    id: "gemini-3.5-flash-lite",
     provider: "google",
     pricing: {
-      inputUsdPerMillionTokens: 1.25,
-      outputUsdPerMillionTokens: 10,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
   {
-    id: "gemini-2.5-flash",
+    id: "gemini-3.1-flash-lite",
     provider: "google",
     pricing: {
-      inputUsdPerMillionTokens: 0.3,
-      outputUsdPerMillionTokens: 2.5,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
   {
-    id: "gemini-2.0-flash",
+    id: "gemini-3-flash-preview",
     provider: "google",
     pricing: {
-      inputUsdPerMillionTokens: 0.1,
-      outputUsdPerMillionTokens: 0.4,
-    },
-  },
-  {
-    id: "gemini-1.5-pro",
-    provider: "google",
-    pricing: {
-      inputUsdPerMillionTokens: 1.25,
-      outputUsdPerMillionTokens: 5,
+      inputUsdPerMillionTokens: 0,
+      outputUsdPerMillionTokens: 0,
     },
   },
 ] as const satisfies readonly SupportedChatModelDefinition[];

@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { TextAttributes, type InputRenderable, type ScrollBoxRenderable } from "@opentui/core";
-import { useKeyboard } from "@opentui/react";
+import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { useKeyboardLayer } from "../providers/keyboard-layer";
 import { useTheme } from "../providers/theme";
 
@@ -15,6 +15,7 @@ type DialogSearchListProps<T> = {
   getKey: (item: T) => string;
   placeholder?: string;
   emptyText?: string;
+  onQueryChange?: (query: string) => void;
 };
 
 export function DialogSearchList<T>({
@@ -26,6 +27,7 @@ export function DialogSearchList<T>({
   getKey,
   placeholder = "Search",
   emptyText = "No results",
+  onQueryChange,
 }: DialogSearchListProps<T>) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchValue, setSearchValue] = useState("");
@@ -33,25 +35,34 @@ export function DialogSearchList<T>({
   const scrollRef = useRef<ScrollBoxRenderable>(null);
   const { isTopLayer } = useKeyboardLayer();
   const { colors } = useTheme();
+  const { height } = useTerminalDimensions();
 
   const handleContentChange = useCallback(() => {
     const text = inputRef.current?.value ?? "";
     setSearchValue(text);
+    onQueryChange?.(text);
     setSelectedIndex(0);
 
     const scrollbox = scrollRef.current;
     if (scrollbox) {
       scrollbox.scrollTo(0);
     }
-  }, []);
-    
-  const filtered = searchValue 
+  }, [onQueryChange]);
+
+  const filtered = searchValue
     ? items.filter((item) => filterFn(item, searchValue)) : items;
 
-  const visibleHeight = Math.min(filtered.length, MAX_VISIBLE_ITEMS);
+  useEffect(() => {
+    setSelectedIndex((prev) => {
+      const maxIndex = Math.max(0, filtered.length - 1);
+      return prev > maxIndex ? maxIndex : prev;
+    });
+  }, [filtered.length]);
+
+  const visibleHeight = Math.min(filtered.length, MAX_VISIBLE_ITEMS, Math.max(1, height - 10));
 
   useKeyboard((key) => {
-    if (!isTopLayer("dialog")) return;
+    if (!isTopLayer("dialog") || !filtered.length) return;
 
     if (key.name === "return" || key.name === "enter") {
       const item = filtered[selectedIndex];

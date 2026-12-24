@@ -100,6 +100,18 @@ export type TrimMessagesParams = {
   reserveTokens?: number;
 };
 
+// Keep the low-level trimmer lossless for the latest turn. At the provider
+// boundary reject an oversized turn instead of cutting through a tool pair.
+export function fitModelContext(params: TrimMessagesParams & { reserveTokens: number }) {
+  const kept = trimMessagesForContext(params);
+  let remaining = params.contextWindow - params.reserveTokens - estimateTokens(params.systemPrompt);
+  for (const message of kept) {
+    remaining -= estimateTokens(message);
+    if (remaining < 0) return null;
+  }
+  return kept;
+}
+
 /**
  * Trims oldest complete turns to fit within `contextWindow` while always
  * preserving the system prompt, the latest user turn, and intact tool
@@ -115,29 +127,22 @@ export function trimMessagesForContext({
   ),
 }: TrimMessagesParams): ModelMessage[] {
   const budget = Math.max(0, contextWindow - reserveTokens - estimateTokens(systemPrompt));
-  const totalTokens = messages.reduce((sum, message) => sum + estimateTokens(message), 0);
-
-  if (totalTokens <= budget) {
-    return messages;
-  }
-
   const { leadingSystem, turns } = splitIntoTurns(messages);
   if (turns.length <= 1) {
     return messages;
   }
 
   const leadingTokens = leadingSystem.reduce((sum, message) => sum + estimateTokens(message), 0);
-  const turnTokens = turns.map((turn) =>
-    turn.reduce((sum, message) => sum + estimateTokens(message), 0),
-  );
+  const turnTokens = (turn: ModelMessage[]) =>
+    turn.reduce((sum, message) => sum + estimateTokens(message), 0);
 
   // Always keep the latest turn (index turns.length - 1), even if alone it exceeds budget.
   let startIndex = turns.length - 1;
-  let usedTokens = leadingTokens + turnTokens[startIndex]!;
+  let usedTokens = leadingTokens + turnTokens(turns[startIndex]!);
 
   while (startIndex > 0) {
     const candidateTurn = turns[startIndex - 1]!;
-    const candidateTokens = turnTokens[startIndex - 1]!;
+    const candidateTokens = turnTokens(candidateTurn);
 
     if (usedTokens + candidateTokens > budget) {
       break;
@@ -152,6 +157,7 @@ export function trimMessagesForContext({
     usedTokens += candidateTokens;
   }
 
+  if (startIndex === 0) return messages;
   const kept = [...leadingSystem, ...turns.slice(startIndex).flat()];
 
   // If the trimmed slice somehow had unbalanced tool pairs (e.g. a malformed

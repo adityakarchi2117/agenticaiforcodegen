@@ -29,28 +29,51 @@ const ollama = createOllama({
   baseURL: OLLAMA_BASE_URL,
 });
 
-const groq = createGroq({
-  apiKey: process.env.GROQ_API_KEY,
+export function createCloudProviders(options: {
+  groqKey?: string;
+  geminiKey?: string;
+  fetch?: NonNullable<Parameters<typeof createGroq>[0]>["fetch"];
+}) {
+  return {
+    groq: createGroq({ apiKey: options.groqKey, fetch: options.fetch }),
+    google: createGoogleGenerativeAI({ apiKey: options.geminiKey, fetch: options.fetch }),
+  };
+}
+
+const cloud = createCloudProviders({
+  groqKey: process.env.GROQ_API_KEY,
+  geminiKey: process.env.GEMINI_API_KEY,
 });
 
-const google = createGoogleGenerativeAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+function parseNumCtx(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 262144) {
+    return parsed;
+  }
+  return fallback;
+}
 
-// Verified against ai-sdk-ollama@3.8.6: `think` and `options` are accepted on
-// OllamaChatSettings (2nd arg to ollama()), not in providerOptions schema.
+const DEFAULT_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE ?? "30m";
+
+// Verified against ai-sdk-ollama@3.8.6: `think`, `keep_alive`, and `options` are
+// accepted on OllamaChatSettings (2nd arg to ollama()), not in providerOptions schema.
 const OLLAMA_MODEL_SETTINGS: Partial<Record<OllamaModelId, OllamaChatSettings>> = {
   "qwen3.5:9b": {
     think: false,
+    keep_alive: DEFAULT_KEEP_ALIVE,
     options: {
-      num_ctx: 16384,
+      num_ctx: parseNumCtx(process.env.OLLAMA_NUM_CTX, 16384),
       temperature: 0.1,
+      num_batch: 512,
     },
   },
 };
 
-export function getOllamaModelSettings(modelId: OllamaModelId): OllamaChatSettings | undefined {
-  return OLLAMA_MODEL_SETTINGS[modelId];
+export function getOllamaModelSettings(modelId: OllamaModelId, cpuOnly = process.env.OLLAMA_NUM_GPU === "0"): OllamaChatSettings | undefined {
+  const settings = OLLAMA_MODEL_SETTINGS[modelId];
+  if (!cpuOnly || !settings) return settings;
+  return { ...settings, options: { ...settings.options, num_gpu: 0 } };
 }
 
 function assertUnsupportedProvider(provider: never): never {
@@ -77,18 +100,19 @@ export function resolveOllamaClassifierModel(modelId: string): LanguageModel {
   return ollama(ollamaModelId, {
     think: false,
     structuredOutputs: true,
+    keep_alive: baseSettings?.keep_alive ?? DEFAULT_KEEP_ALIVE,
     options: {
       ...baseSettings?.options,
       // Keep the same num_ctx as the main chat model so Ollama reuses the
       // already-loaded weights instead of unloading/reloading them.
       num_ctx: baseSettings?.options?.num_ctx ?? 16384,
       temperature: 0,
-      num_predict: 96,
+      num_predict: 64,
     },
   });
 }
 
-function resolveGroqModel(modelId: GroqModelId): ResolvedModel {
+function resolveGroqModel(modelId: GroqModelId, groq: typeof cloud.groq): ResolvedModel {
   return {
     model: groq(modelId),
     provider: "groq",
@@ -96,7 +120,7 @@ function resolveGroqModel(modelId: GroqModelId): ResolvedModel {
   };
 }
 
-function resolveGoogleModel(modelId: GoogleModelId): ResolvedModel {
+function resolveGoogleModel(modelId: GoogleModelId, google: typeof cloud.google): ResolvedModel {
   return {
     model: google(modelId),
     provider: "google",
@@ -104,16 +128,16 @@ function resolveGoogleModel(modelId: GoogleModelId): ResolvedModel {
   };
 }
 
-function resolveSupportedChatModel(model: SupportedChatModel): ResolvedModel {
+function resolveSupportedChatModel(model: SupportedChatModel, providers: typeof cloud): ResolvedModel {
   const provider = model.provider;
 
   switch (provider) {
     case "ollama":
       return resolveOllamaModel(model.id);
     case "groq":
-      return resolveGroqModel(model.id);
+      return resolveGroqModel(model.id, providers.groq);
     case "google":
-      return resolveGoogleModel(model.id);
+      return resolveGoogleModel(model.id, providers.google);
     default:
       return assertUnsupportedProvider(provider);
   }
@@ -123,13 +147,13 @@ export function isSupportedChatModel(modelId: string): modelId is SupportedChatM
   return findSupportedChatModel(modelId) != null;
 }
 
-export function resolveChatModel(modelId: string): ResolvedModel {
+export function resolveChatModel(modelId: string, providers = cloud): ResolvedModel {
   const model = findSupportedChatModel(modelId);
   if (!model) {
     throw new Error(`Unsupported model: ${modelId}`);
   }
 
-  return resolveSupportedChatModel(model);
+  return resolveSupportedChatModel(model, providers);
 }
 
 function collectErrorSignals(error: unknown) {
@@ -193,6 +217,7 @@ export function formatOllamaError(
   error: unknown,
   modelId: string,
   baseURL: string = OLLAMA_BASE_URL,
+  fallback?: string,
 ): string {
   const { messages, codes, statusCodes } = collectErrorSignals(error);
   const combined = messages.join(" ");
@@ -203,6 +228,10 @@ export function formatOllamaError(
     /try pulling/i.test(combined)
   ) {
     return `Model ${modelId} not found. Run: ollama pull ${modelId}`;
+  }
+
+  if (/CUDA error|CUDA out of memory/i.test(combined)) {
+    return "Ollama GPU failed. Set OLLAMA_NUM_GPU=0 and restart the NightCode server for CPU inference.";
   }
 
   const unreachableCodes = new Set([
@@ -219,8 +248,9 @@ export function formatOllamaError(
       combined,
     )
   ) {
-    return `Cannot reach Ollama at ${baseURL} — is it running?`;
+    const origin = URL.parse(baseURL)?.origin;
+    return `Cannot reach Ollama${origin ? ` at ${origin}` : ""} — is it running?`;
   }
 
-  return messages[0] ?? String(error);
+  return fallback ?? messages[0] ?? String(error);
 }

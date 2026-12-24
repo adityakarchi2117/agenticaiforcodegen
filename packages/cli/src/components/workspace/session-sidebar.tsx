@@ -5,6 +5,7 @@ import type { InferResponseType } from "hono/client";
 import { apiClient } from "../../lib/api-client";
 import { useTheme } from "../../providers/theme";
 import type { ChangedFileEntry } from "../../lib/workspace-state";
+import { getWorkspaceId } from "../../lib/workspace-env";
 
 type SessionSummary = InferResponseType<(typeof apiClient.sessions)["$get"], 200>[number];
 
@@ -34,13 +35,15 @@ export function SessionSidebar({
 
     const load = async () => {
       try {
-        const res = await apiClient.sessions.$get();
+        const res = await apiClient.sessions.$get({
+          query: { limit: "12", workspace: getWorkspaceId() },
+        });
         if (!res.ok) {
           throw new Error("Failed to load sessions");
         }
         const data = await res.json();
         if (!ignore) {
-          setSessions(data.slice(0, 12));
+          setSessions(data);
           setLoadFailed(false);
           setLoading(false);
         }
@@ -83,7 +86,7 @@ export function SessionSidebar({
     >
       <box flexDirection="column" flexGrow={1} overflow="hidden">
         <text attributes={TextAttributes.BOLD} fg={colors.info}>
-          Sessions
+          Recent · /sessions
         </text>
         <box height={1} />
         <scrollbox flexGrow={1}>

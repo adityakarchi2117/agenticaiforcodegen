@@ -7,12 +7,12 @@
   },
   "scripts": {
     "dev": "bun run --hot src/index.ts",
-    "build": "bun build src/index.ts --outdir dist --target bun",
+    "build": "bun build src/index.ts src/start.ts --outdir dist --target bun",
     "postinstall": "bun run --cwd ../database db:generate"
   },
   "dependencies": {
-    "@ai-sdk/google": "^2.0.0",
-    "@ai-sdk/groq": "^2.0.0",
+    "@ai-sdk/google": "3.0.80",
+    "@ai-sdk/groq": "3.0.39",
     "@clerk/backend": "^3.2.8",
     "@hono/zod-validator": "^0.7.6",
     "@nightcode/database": "workspace:*",

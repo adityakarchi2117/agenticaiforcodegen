@@ -42,7 +42,7 @@ export function buildSystemPrompt({
     You are in build mode. Your job is to implement changes directly.
     - Read and understand the relevant code before making changes
     - Use writeFile to create new files, editFile for targeted modifications
-    - Use bash to run commands (tests, builds, git operations)
+    - Use bash only for checks compatible with the available environment. The default shell is an offline, temporary Docker snapshot without Git metadata or installed project dependencies. Use file tools for lasting edits. Report unavailable checks honestly.
     - After making changes, verify the work when possible`);
   }
 

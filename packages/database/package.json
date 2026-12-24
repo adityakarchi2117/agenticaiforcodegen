@@ -7,6 +7,7 @@
     "./client": "./src/client.ts"
   },
   "scripts": {
+    "db:deploy": "bun x --no-install prisma migrate deploy",
     "db:generate": "bunx prisma generate"
   },
   "devDependencies": {
