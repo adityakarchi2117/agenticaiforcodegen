@@ -11,9 +11,22 @@ const target = process.env.NIGHTCODE_TEST_DATABASE_URL;
 assert(target && target === process.env.DATABASE_URL);
 const url = new URL(target);
 assert(url.hostname === "127.0.0.1" && url.pathname.endsWith("_test"));
-const root = mkdtempSync(join(tmpdir(), "nightcode-e2e-"));
+const root = process.env.NIGHTCODE_E2E_ROOT ?? mkdtempSync(join(tmpdir(), "nightcode-e2e-"));
+if (homedir() !== root) {
+  if (process.env.NIGHTCODE_E2E_ROOT) {
+    throw new Error(`Expected homedir() (${homedir()}) to match ${root}`);
+  }
+  const proc = Bun.spawn([process.execPath, ...process.argv.slice(1)], {
+    env: { ...process.env, HOME: root, USERPROFILE: root, NIGHTCODE_E2E_ROOT: root },
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const code = await proc.exited;
+  rmSync(root, { recursive: true, force: true });
+  process.exit(code);
+}
 const cwd = process.cwd();
-process.env.HOME = process.env.USERPROFILE = root;
 assert.equal(homedir(), root);
 process.chdir(root);
 const owner = crypto.randomUUID();
@@ -173,5 +186,7 @@ try {
   await db.session.deleteMany({ where: { userId: owner } });
   await db.$disconnect();
   process.chdir(cwd);
-  rmSync(root, { recursive: true, force: true });
+  if (!process.env.NIGHTCODE_E2E_ROOT) {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
