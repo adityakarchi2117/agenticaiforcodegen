@@ -30,6 +30,96 @@
 
 *(Measured on local RTX 2050 4 GB VRAM with Ollama `vulkan` and `OLLAMA_NUM_CTX=8192`: `qwen3.5:9b` warm response `2.39s` / `7.28 tok/s`, cold load `38.19s`.)*
 
+## Architecture Diagrams
+
+### System Architecture
+
+```mermaid
+flowchart LR
+  User["Developer Terminal"] --> CLI["@nightcode/cli (OpenTUI + React)"]
+  CLI -->|"HTTP + SSE (Bearer Token)"| Server["@nightcode/server (Hono API)"]
+  Server --> Auth["Clerk OAuth Validation"]
+  Server --> Rate["Per-User Rate Limiter"]
+  Server --> Guard["Scope Guard (Fast Path + Classifier)"]
+  Server --> Trim["Context Trimmer"]
+  Server --> Models["Model Router"]
+  Models --> Ollama["Local Ollama (qwen3.5:9b)"]
+  Models --> Groq["Groq Fallbacks"]
+  Models --> Gemini["Google Gemini Fallbacks"]
+  Server --> DB[("PostgreSQL (Prisma)")]
+  CLI --> Approval["BUILD Approval Card & Diff"]
+  Approval --> Undo["In-Memory Undo Stack"]
+  Approval --> FileTools["File Tools (CWD-sandboxed)"]
+  Approval --> GrepWorker["Grep Web Worker"]
+  Approval --> Shell["Docker Sandbox (offline ubuntu:24.04)"]
+```
+
+### Request & Scope Guard Flow
+
+```mermaid
+flowchart TD
+  Start["POST /chat"] --> Validate["Validate Body, History & Tool Continuation"]
+  Validate --> Budget["Estimate Tokens & Trim Oldest Complete Turns"]
+  Budget --> Oversize{"Latest Turn Fits?"}
+  Oversize -- "No" --> Err413["Return 413"]
+  Oversize -- "Yes" --> FastPath{"Project Task Fast Path?"}
+  FastPath -- "Yes" --> ProjectTask["project_task (0ms)"]
+  FastPath -- "No" --> Classify["Local Ollama Structured Classifier"]
+  Classify --> Cat{"Category / Fallback"}
+  Cat -- "out_of_scope" --> Refuse["Stream Fixed Refusal (No Model, No Tools)"]
+  Cat -- "ambiguous / error" --> Clarify["Stream Clarifying Question (No Model, No Tools)"]
+  Cat -- "tech_question" --> TextOnly["streamText (No Tools, Even in BUILD)"]
+  Cat -- "project_task" --> ProjectTask
+  ProjectTask --> StreamWithTools["streamText (PLAN: Read-Only / BUILD: Full Tools)"]
+  Refuse --> Save["Optimistic Save (updatedAt Guard)"]
+  Clarify --> Save
+  TextOnly --> Save
+  StreamWithTools --> Save
+```
+
+### Tool Approval & Execution Sequence
+
+```mermaid
+sequenceDiagram
+  actor User
+  participant CLI as "CLI (useChat)"
+  participant Server as "Hono /chat"
+  participant Card as "ApprovalCard"
+  participant Undo as "Undo Stack"
+  participant Tool as "Local Tool / Docker"
+
+  User->>CLI: Submit prompt (BUILD mode)
+  CLI->>Server: POST /chat (SSE stream)
+  Server-->>CLI: Tool call (writeFile / editFile / bash)
+  CLI->>Card: Queue approval with diff preview
+  alt User approves (Y / Enter / A)
+    User->>Card: Allow once or session
+    Card->>Undo: Snapshot file (writeFile / editFile)
+    Card->>Tool: Execute inside workspace / Docker
+    Tool-->>CLI: Tool output
+  else User rejects (N / Esc)
+    User->>Card: Reject
+    Card-->>CLI: output-error ("User rejected this action")
+  end
+  CLI->>Server: Send completed tool result
+  Server-->>CLI: Final streamed summary & persist
+```
+
+### Database Schema
+
+```mermaid
+erDiagram
+  SESSION {
+    string id PK "cuid()"
+    string userId "indexed"
+    string workspace "nullable, indexed per repo"
+    string title "1..256 chars"
+    datetime createdAt "default now()"
+    datetime updatedAt "optimistic lock version"
+    json messages "default [] (max 1000 / 4 MiB)"
+  }
+```
+
 ## Getting Started
 
 ### Prerequisites
